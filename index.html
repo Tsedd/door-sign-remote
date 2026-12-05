@@ -153,7 +153,7 @@ async function send() {
     await cmdChr.writeValueWithResponse(new TextEncoder().encode(cmd));
     const st = await readState();
     render(st);
-    say("Done. The sign is redrawing (about 35 s).");
+    say("Done. The sign is redrawing (about 25 s).");
   } catch (e) {
     say(friendly(e), "err");
   } finally {

@@ -121,6 +121,9 @@ async function connect() {
     stateChr = await svc.getCharacteristic(STATE);
     cmdChr = await svc.getCharacteristic(CMD);
     say("Reading status… (enter the PIN if iOS asks)");
+    // The sign has no clock of its own; give it ours (it drives the work-hours schedule).
+    await cmdChr.writeValueWithResponse(new TextEncoder().encode(
+      JSON.stringify({ time: Math.floor(Date.now() / 1000) })));
     const st = await readState();
     selected = "";
     render(st);

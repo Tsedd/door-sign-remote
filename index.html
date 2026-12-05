@@ -25,6 +25,9 @@
   .st[aria-pressed="true"] { border-color: var(--ink); box-shadow: 0 0 0 3px #fff inset; }
   label { display: block; font-size: 14px; color: var(--muted); margin: 4px 0 4px; }
   input { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; }
+  .door { border-radius: 10px; padding: 12px; margin: 0 0 14px; font-size: 15px; background: #f2f2f2; }
+  .door b { font-size: 17px; }
+  .door .why { display: block; margin-top: 4px; color: var(--muted); }
   .msg { border-radius: 10px; padding: 12px; margin: 0 0 14px; font-size: 15px; display: none; }
   .msg.info { background: #e9eff9; color: #173b75; display: block; }
   .msg.err { background: #fdecea; color: #8a1c1c; display: block; }
@@ -48,6 +51,7 @@
   </div>
 
   <div id="controlView" hidden>
+    <div class="door" id="door" role="status"></div>
     <div class="grid" id="grid"></div>
     <label for="note">Note (optional, e.g. "Back at 1400")</label>
     <input id="note" maxlength="80" autocomplete="off">
@@ -82,8 +86,25 @@ async function readState() {
   return JSON.parse(new TextDecoder().decode(v));
 }
 
+// The sign applies commands from its main loop; give it a moment before reading back.
+const settle = () => new Promise(r => setTimeout(r, 400));
+
 function render(st) {
   current = st.s;
+  const titleOf = id => { const e = st.l.find(x => x[0] === id); return (e && e[1]) || id; };
+  const shown = st.d || st.s;  // older firmware sends no "d"
+  const door = $("door");
+  door.replaceChildren("On the door: ");
+  const b = document.createElement("b");
+  b.textContent = titleOf(shown);
+  door.append(b);
+  if (shown !== st.s) {
+    const why = document.createElement("span");
+    why.className = "why";
+    why.textContent = (st.r === "weekend" ? "Weekend (work-hours schedule). " : "Set by the work-hours schedule. ")
+      + `Your choice, ${titleOf(st.s)}, shows from the next workday.`;
+    door.append(why);
+  }
   if (!selected) selected = st.s;
   $("note").value = $("note").value || st.n || "";
   const g = $("grid");
@@ -124,6 +145,7 @@ async function connect() {
     // The sign has no clock of its own; give it ours (it drives the work-hours schedule).
     await cmdChr.writeValueWithResponse(new TextEncoder().encode(
       JSON.stringify({ time: Math.floor(Date.now() / 1000) })));
+    await settle();
     const st = await readState();
     selected = "";
     render(st);
@@ -154,9 +176,11 @@ async function send() {
   try {
     const cmd = JSON.stringify({ status: selected, note: $("note").value.trim() });
     await cmdChr.writeValueWithResponse(new TextEncoder().encode(cmd));
+    await settle();
     const st = await readState();
     render(st);
-    say("Done. The sign is redrawing (about 25 s).");
+    say((st.d || st.s) === st.s ? "Done. The sign is redrawing (about 25 s)."
+      : "Saved. The door keeps showing the weekend status until the next workday.");
   } catch (e) {
     say(friendly(e), "err");
   } finally {

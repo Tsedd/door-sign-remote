@@ -43,7 +43,7 @@
     <p class="sub" style="margin-top:14px">
       Pick <b>DoorSign-…</b> from the list. On battery the sign checks in every few seconds,
       so it can take up to 10 s to show up. The first time, iOS asks for a PIN: hold
-      <b>KEY2</b> on the sign for 3 s and type the PIN it shows.
+      <b>KEY3</b> on the sign for 3 s and type the PIN it shows.
     </p>
   </div>
 
@@ -141,7 +141,7 @@ async function connect() {
 function friendly(e) {
   const m = String(e.message || e);
   if (/auth|encrypt|insufficient/i.test(m))
-    return "The sign refused: this phone isn't paired. Hold KEY2 on the sign for 3 s, then connect again and enter the PIN it shows.";
+    return "The sign refused: this phone isn't paired. Hold KEY3 on the sign for 3 s, then connect again and enter the PIN it shows.";
   return "Bluetooth error: " + m;
 }
 

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Door sign remote</title>
+<style>
+  :root {
+    --black: #1d1d1b; --white: #f4f2ec; --red: #b8202a; --yellow: #f1c40f;
+    --blue: #1f4e9c; --green: #2f7d3a;
+    --ink: #1d1d1b; --muted: #6b6b66; --line: #d9d6cf; --bg: #fbfaf7; --accent: #1f4e9c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.4 system-ui, -apple-system, sans-serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 18px; font-size: 15px; }
+  button { font: inherit; border: 0; border-radius: 10px; cursor: pointer; }
+  .primary { width: 100%; background: var(--accent); color: #fff; font-weight: 700; padding: 15px; }
+  .primary:disabled { opacity: .5; }
+  .link { background: none; color: var(--accent); padding: 8px 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+  .st { padding: 18px 12px; font-weight: 800; font-size: 16px; min-height: 72px; border: 3px solid transparent; text-align: center; }
+  .st[aria-pressed="true"] { border-color: var(--ink); box-shadow: 0 0 0 3px #fff inset; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 4px 0 4px; }
+  input { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; }
+  .msg { border-radius: 10px; padding: 12px; margin: 0 0 14px; font-size: 15px; display: none; }
+  .msg.info { background: #e9eff9; color: #173b75; display: block; }
+  .msg.err { background: #fdecea; color: #8a1c1c; display: block; }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Door sign</h1>
+  <p class="sub" id="sub">Bluetooth remote</p>
+  <div class="msg" id="msg" role="status"></div>
+
+  <div id="connectView">
+    <button class="primary" id="connect">Connect to sign</button>
+    <p class="sub" style="margin-top:14px">
+      Pick <b>DoorSign-…</b> from the list. On battery the sign checks in every few seconds,
+      so it can take up to 10 s to show up. The first time, iOS asks for a PIN: hold
+      <b>KEY2</b> on the sign for 3 s and type the PIN it shows.
+    </p>
+  </div>
+
+  <div id="controlView" hidden>
+    <div class="grid" id="grid"></div>
+    <label for="note">Note (optional, e.g. "Back at 1400")</label>
+    <input id="note" maxlength="80" autocomplete="off">
+    <button class="primary" id="send">Update sign</button>
+    <div class="row"><span></span><button class="link" id="disconnect">Disconnect</button></div>
+  </div>
+</main>
+
+<script>
+const SVC = "6b1d0001-2f6e-4c55-9d1a-3e7c5a90d001";
+const STATE = "6b1d0002-2f6e-4c55-9d1a-3e7c5a90d001";
+const CMD = "6b1d0003-2f6e-4c55-9d1a-3e7c5a90d001";
+const DARK_TEXT = new Set(["yellow", "white"]);
+const IDLE_DISCONNECT_MS = 90000;  // don't keep the sign awake (and on battery, draining) forever
+
+const $ = id => document.getElementById(id);
+let device = null, stateChr = null, cmdChr = null, current = "", selected = "", idleTimer = null;
+
+function say(text, kind = "info") {
+  const m = $("msg");
+  m.textContent = text || "";
+  m.className = "msg" + (text ? " " + kind : "");
+}
+
+function touch() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => device && device.gatt.disconnect(), IDLE_DISCONNECT_MS);
+}
+
+async function readState() {
+  const v = await stateChr.readValue();
+  return JSON.parse(new TextDecoder().decode(v));
+}
+
+function render(st) {
+  current = st.s;
+  if (!selected) selected = st.s;
+  $("note").value = $("note").value || st.n || "";
+  const g = $("grid");
+  g.replaceChildren();
+  for (const [id, title, color] of st.l) {
+    const b = document.createElement("button");
+    b.className = "st";
+    b.textContent = title || id;
+    b.style.background = `var(--${color})`;
+    b.style.color = DARK_TEXT.has(color) ? "var(--black)" : "#fff";
+    b.setAttribute("aria-pressed", id === selected);
+    b.onclick = () => {
+      if (id !== selected) $("note").value = "";
+      selected = id;
+      g.querySelectorAll(".st").forEach(x => x.setAttribute("aria-pressed", x === b));
+      touch();
+    };
+    g.append(b);
+  }
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    say("This browser can't use Bluetooth. On iPhone, open this page in the Bluefy app.", "err");
+    return;
+  }
+  $("connect").disabled = true;
+  try {
+    say("Choose the sign from the list…");
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }] });
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    say("Connecting… (up to 10 s if the sign is on battery)");
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+    stateChr = await svc.getCharacteristic(STATE);
+    cmdChr = await svc.getCharacteristic(CMD);
+    say("Reading status… (enter the PIN if iOS asks)");
+    const st = await readState();
+    selected = "";
+    render(st);
+    $("sub").textContent = device.name || "Connected";
+    $("connectView").hidden = true;
+    $("controlView").hidden = false;
+    say("");
+    touch();
+  } catch (e) {
+    if (e.name !== "NotFoundError") say(friendly(e), "err");  // NotFoundError = chooser cancelled
+    else say("");
+    if (device && device.gatt.connected) device.gatt.disconnect();
+  } finally {
+    $("connect").disabled = false;
+  }
+}
+
+function friendly(e) {
+  const m = String(e.message || e);
+  if (/auth|encrypt|insufficient/i.test(m))
+    return "The sign refused: this phone isn't paired. Hold KEY2 on the sign for 3 s, then connect again and enter the PIN it shows.";
+  return "Bluetooth error: " + m;
+}
+
+async function send() {
+  $("send").disabled = true;
+  touch();
+  try {
+    const cmd = JSON.stringify({ status: selected, note: $("note").value.trim() });
+    await cmdChr.writeValueWithResponse(new TextEncoder().encode(cmd));
+    const st = await readState();
+    render(st);
+    say("Done. The sign is redrawing (about 35 s).");
+  } catch (e) {
+    say(friendly(e), "err");
+  } finally {
+    $("send").disabled = false;
+  }
+}
+
+function onDisconnected() {
+  clearTimeout(idleTimer);
+  $("controlView").hidden = true;
+  $("connectView").hidden = false;
+  $("sub").textContent = "Bluetooth remote";
+  if (!$("msg").classList.contains("err")) say("Disconnected.");
+}
+
+$("connect").onclick = connect;
+$("send").onclick = send;
+$("disconnect").onclick = () => device && device.gatt.disconnect();
+$("note").oninput = touch;
+</script>
+</body>
+</html>

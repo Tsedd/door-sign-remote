@@ -32,6 +32,13 @@
   .msg.info { background: #e9eff9; color: #173b75; display: block; }
   .msg.err { background: #fdecea; color: #8a1c1c; display: block; }
   .row { display: flex; justify-content: space-between; align-items: center; }
+  .secondary { width: 100%; background: #e9eff9; color: var(--accent); font-weight: 700; padding: 13px; }
+  .secondary:disabled { opacity: .5; }
+  h2 { font-size: 17px; margin: 22px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .check { display: flex; gap: 10px; align-items: center; font-size: 16px; color: var(--ink); margin: 0 0 12px; }
+  .check input { width: 22px; height: 22px; margin: 0; }
+  .hint { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -56,6 +63,18 @@
     <label for="note">Note (optional, e.g. "Back at 1400")</label>
     <input id="note" maxlength="80" autocomplete="off">
     <button class="primary" id="send">Update sign</button>
+    <section id="hoursBox" hidden>
+      <h2>Work hours</h2>
+      <label class="check"><input type="checkbox" id="hOn"> Out of office automatically after hours</label>
+      <div class="two">
+        <div><label for="hStart">In</label><input type="time" id="hStart"></div>
+        <div><label for="hEnd">Out</label><input type="time" id="hEnd"></div>
+      </div>
+      <p class="hint">At the Out time on workdays the sign switches to Out of office. While it's on,
+        working statuses without a note show your hours, e.g. "Hours 0630-1530". Weekends and
+        leave/TDY are unchanged. Stays set until you change it.</p>
+      <button class="secondary" id="saveHours">Save hours</button>
+    </section>
     <div class="row"><span></span><button class="link" id="disconnect">Disconnect</button></div>
   </div>
 </main>
@@ -69,6 +88,7 @@ const IDLE_DISCONNECT_MS = 90000;  // don't keep the sign awake (and on battery,
 
 const $ = id => document.getElementById(id);
 let device = null, stateChr = null, cmdChr = null, current = "", selected = "", idleTimer = null;
+let hoursEdited = false;  // don't overwrite times being typed when the state is read back
 
 function say(text, kind = "info") {
   const m = $("msg");
@@ -102,8 +122,12 @@ function render(st) {
     const why = document.createElement("span");
     why.className = "why";
     why.textContent = (st.r === "weekend" ? "Weekend (work-hours schedule). " : "Set by the work-hours schedule. ")
-      + `Your choice, ${titleOf(st.s)}, shows from the next workday.`;
+      + `Your choice, ${titleOf(st.s)}, shows from the next workday. A status you send today shows until midnight.`;
     door.append(why);
+  }
+  if (st.h) {  // older firmware sends no work hours
+    $("hoursBox").hidden = false;
+    if (!hoursEdited) [$("hOn").checked, $("hStart").value, $("hEnd").value] = st.h;
   }
   if (!selected) selected = st.s;
   $("note").value = $("note").value || st.n || "";
@@ -188,8 +212,32 @@ async function send() {
   }
 }
 
+async function saveHours() {
+  const on = $("hOn").checked, start = $("hStart").value, end = $("hEnd").value;
+  if (!start || !end) return say("Enter both the In and Out times.", "err");
+  $("saveHours").disabled = true;
+  touch();
+  try {
+    const cmd = JSON.stringify({ hours: { on, start, end } });
+    await cmdChr.writeValueWithResponse(new TextEncoder().encode(cmd));
+    await settle();
+    const st = await readState();
+    hoursEdited = false;
+    render(st);
+    const [gotOn, gotStart, gotEnd] = st.h || [];
+    if (gotOn !== on || gotStart !== start || gotEnd !== end) say("The sign didn't take those hours.", "err");
+    else say(on ? `Hours saved: in ${start}, out ${end}. The sign redraws if its picture changes.`
+      : "Automatic out of office is off.");
+  } catch (e) {
+    say(friendly(e), "err");
+  } finally {
+    $("saveHours").disabled = false;
+  }
+}
+
 function onDisconnected() {
   clearTimeout(idleTimer);
+  hoursEdited = false;
   $("controlView").hidden = true;
   $("connectView").hidden = false;
   $("sub").textContent = "Bluetooth remote";
@@ -200,6 +248,8 @@ $("connect").onclick = connect;
 $("send").onclick = send;
 $("disconnect").onclick = () => device && device.gatt.disconnect();
 $("note").oninput = touch;
+$("saveHours").onclick = saveHours;
+for (const id of ["hOn", "hStart", "hEnd"]) $(id).oninput = () => { hoursEdited = true; touch(); };
 </script>
 </body>
 </html>
